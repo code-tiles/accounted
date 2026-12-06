@@ -1,0 +1,83 @@
+name: Build and Push Code Tiles Cron Image
+
+# Builds the cron sidecar for the code-tiles/accounted fork and pushes it to
+# ghcr.io/code-tiles/accounted-cron: docker/cron.Dockerfile (supercronic +
+# curl) with docker/crontab.self-hosted baked in by
+# docker/cron.codetiles.Dockerfile, so it runs as its own service where the
+# crontab cannot be bind-mounted.
+#
+# A new file next to docker-publish-codetiles.yml, so syncing the fork from
+# upstream never conflicts with it. The repository guard keeps it from running
+# anywhere else.
+#
+# Runs when the cron image's inputs change: an upstream sync that adds or moves
+# a cron job changes docker/crontab.self-hosted and rebuilds the image.
+#
+# Plain `docker build` on the runner's default builder: the second build uses
+# the first one's local image as its base, which a docker-container buildx
+# builder cannot see. The image is a few MB, so it needs no build cache.
+#
+# Tags: `latest` on the default branch, plus the short commit sha on every run.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/cron.Dockerfile
+      - docker/cron.codetiles.Dockerfile
+      - docker/crontab.self-hosted
+      - .github/workflows/docker-publish-codetiles-cron.yml
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: docker-publish-codetiles-cron-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/code-tiles/accounted-cron
+
+jobs:
+  build:
+    name: Build and push
+    if: github.repository == 'code-tiles/accounted'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@abd2ef45e78c5afb21d64d4ca52ee8550d9572c7 # v4.5.1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          docker build --pull -f docker/cron.Dockerfile -t accounted-cron-base:local docker
+          docker build -f docker/cron.codetiles.Dockerfile \
+            --build-arg BASE=accounted-cron-base:local \
+            --label org.opencontainers.image.source=https://github.com/code-tiles/accounted \
+            --label org.opencontainers.image.revision="$SHA" \
+            -t "$IMAGE:${SHA::7}" docker
+
+      - name: Push
+        env:
+          SHA: ${{ github.sha }}
+          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          docker push "$IMAGE:${SHA::7}"
+          if [ "$IS_DEFAULT_BRANCH" = "true" ]; then
+            docker tag "$IMAGE:${SHA::7}" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
