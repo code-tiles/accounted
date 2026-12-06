@@ -17,3 +17,11 @@ ARG BASE
 FROM ${BASE}
 
 COPY crontab.self-hosted /etc/supercronic/crontab
+
+# Absolute path, unlike the base image's ENTRYPOINT ["supercronic"].
+# docker-compose.yml runs the cron service with `init: true`; Kubernetes has no
+# such init, so supercronic runs as PID 1 and turns on process reaping, which
+# re-executes argv[0] without a PATH lookup. A bare "supercronic" then fails
+# with "Failed to fork exec: no such file or directory".
+ENTRYPOINT ["/usr/local/bin/supercronic"]
+CMD ["/etc/supercronic/crontab"]
